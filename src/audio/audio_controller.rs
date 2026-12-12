@@ -68,6 +68,10 @@ impl AudioController {
         CONTROLLER.get()
     }
 
+    pub const fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
     pub fn new(engine: Engine, output: Output) -> Arc<Self> {
         Arc::new(Self {
             engine,

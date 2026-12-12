@@ -5,6 +5,8 @@ use bon::bon;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+pub const DEFAULT_VOLUME_KNOB: f32 = 0.465;
+
 #[derive(Clone, Debug)]
 pub struct RuntimeData {
     pub settings_data: Arc<Mutex<SettingsData>>,
@@ -31,13 +33,13 @@ impl RuntimeData {
             pad_labels: pad_labels.unwrap_or_else(|| vec![String::new(); 40]),
             knob_values: knob_values.unwrap_or_else(|| {
                 HashMap::from([
-                    (1u8, 0.1),
+                    (1u8, DEFAULT_VOLUME_KNOB),
                     (2, 0.),
                     (3, 0.),
                     (4, 0.),
-                    (5, 0.1),
+                    (5, DEFAULT_VOLUME_KNOB),
                     (6, 0.),
-                    (7, 0.1),
+                    (7, DEFAULT_VOLUME_KNOB),
                     (8, 0.),
                 ])
             }),

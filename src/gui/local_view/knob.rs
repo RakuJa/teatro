@@ -1,3 +1,4 @@
+use crate::audio::playback_handler;
 use crate::backend::pad_handler::KNOB_INCREMENT;
 use crate::gui::theme;
 use crate::states::filter_data::FilterKind;
@@ -341,7 +342,7 @@ pub fn value_field(
         .on_hover_text(if filter.is_some() {
             "Click to type a value: 40%, 800 Hz, 2.5k or off"
         } else {
-            "Click to type an exact value"
+            "Click to type a value: 40% or -12 dB"
         });
     let painter = ui.painter();
     if response.hovered() {
@@ -394,12 +395,33 @@ pub fn parse_knob_input(text: &str, filter: Option<FilterKind>) -> Option<f32> {
                 .map(|hz| kind.knob_for_cutoff(hz * multiplier).max(KNOB_INCREMENT));
         }
     }
+    if filter.is_none()
+        && let Some(db) = t.strip_suffix("db")
+    {
+        // Volume knobs: "-12 dB" means the knob position giving that gain.
+        return db
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|db| !db.is_nan())
+            .map(|db| playback_handler::gain_to_knob(10f32.powf(db / 20.)));
+    }
     t.trim_end_matches('%')
         .trim()
         .parse::<f32>()
         .ok()
         .filter(|p| p.is_finite())
         .map(|pct| (pct / 100.0).clamp(0.0, 1.0))
+}
+
+/// The gain a volume knob position applies, in dB.
+pub fn format_volume_db(knob: f32) -> String {
+    let gain = playback_handler::knob_to_gain(knob);
+    if gain <= 0. {
+        "-\u{221e} dB".to_owned()
+    } else {
+        format!("{:.1} dB", 20. * gain.log10())
+    }
 }
 
 pub fn format_percent(value: f32) -> String {
@@ -445,7 +467,19 @@ mod tests {
         assert!(parse_knob_input("2.0 khz", lp).is_some());
         assert!(parse_knob_input("20 kHz", lp).unwrap() > 0.0);
         assert_eq!(parse_knob_input("800 Hz", None), None);
+        let half = parse_knob_input("-18.06 dB", None).unwrap();
+        assert!((half - 0.5).abs() < 1e-3, "{half}");
+        assert_eq!(parse_knob_input("-inf db", None), Some(0.0));
+        assert_eq!(parse_knob_input("+6 dB", None), Some(1.0));
+        assert_eq!(parse_knob_input("nan dB", None), None);
         assert_eq!(parse_knob_input("abc", None), None);
+    }
+
+    #[test]
+    fn volume_db_formatting() {
+        assert_eq!(format_volume_db(1.0), "0.0 dB");
+        assert_eq!(format_volume_db(0.5), "-18.1 dB");
+        assert_eq!(format_volume_db(0.0), "-\u{221e} dB");
     }
 
     #[test]

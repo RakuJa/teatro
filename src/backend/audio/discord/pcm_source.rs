@@ -56,7 +56,7 @@ impl MediaSource for PcmSource {
 mod tests {
     use super::*;
     use crate::audio::output::engine::Engine;
-    use crate::audio::output::{OUT_CHANNELS, OUT_RATE, OutputKind};
+    use crate::audio::output::{DEFAULT_RATE, OUT_CHANNELS, OutputKind};
     use songbird::input::RawAdapter;
 
     #[test]
@@ -65,8 +65,8 @@ mod tests {
         let engine = Engine::new();
         let mut adapter = RawAdapter::new(
             PcmSource::new(engine.tap(OutputKind::Discord)),
-            OUT_RATE,
-            OUT_CHANNELS,
+            DEFAULT_RATE,
+            u32::from(OUT_CHANNELS),
         );
 
         let mut header = [0u8; 16];

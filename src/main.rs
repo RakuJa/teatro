@@ -6,9 +6,11 @@ mod os_explorer;
 mod states;
 
 use crate::audio::audio_controller::AudioController;
+use crate::audio::deck::Deck;
 use crate::audio::looping_source::LoopControl;
 use crate::audio::output::Output;
 use crate::audio::output::engine::Engine;
+use crate::audio::playback_handler;
 use crate::backend::audio::local::LocalBackend;
 use crate::backend::listener_initializer::{prepare_midi_channels, run};
 use crate::backend::pad_handler::PadHandler;
@@ -29,11 +31,11 @@ use flume::Sender;
 use gui::comms::command::CommsCommand;
 use ramidier::io::input::InputChannel;
 use ramidier::io::output::ChannelOutput;
-use rodio::{MixerDeviceSink, Player};
+use rodio::MixerDeviceSink;
 use std::env;
 use std::sync::{Arc, Mutex, PoisonError};
 use tracing::Level;
-use tracing::warn;
+use tracing::{info, warn};
 
 #[derive(Clone)]
 pub struct MidiOutputChannels {
@@ -176,11 +178,27 @@ fn init_audio(
     let stream_handle = rodio::DeviceSinkBuilder::open_default_sink()
         .expect("Audio stream should be writable and readable");
 
-    let engine = Engine::new();
+    let device_rate = stream_handle.config().sample_rate();
+    info!(
+        "Audio device opened at {device_rate} Hz, {} channels",
+        stream_handle.config().channel_count()
+    );
+    let engine = Engine::with_rate(device_rate);
 
-    let music_queue = Player::connect_new(engine.mixer());
-    let ambience_queue = Player::connect_new(engine.mixer());
-    let sound_effect_queue = Player::connect_new(engine.mixer());
+    let music_queue = Deck::connect(engine.mixer());
+    let ambience_queue = Deck::connect(engine.mixer());
+    let sound_effect_queue = Deck::connect(engine.mixer());
+    if let Ok(data) = hw_data.lock() {
+        for (deck, knob) in [
+            (&music_queue, data.get_music_volume()),
+            (&ambience_queue, data.get_ambience_volume()),
+            (&sound_effect_queue, data.get_sound_effect_volume()),
+        ] {
+            if let Some(knob) = knob {
+                playback_handler::change_volume(deck, knob);
+            }
+        }
+    }
 
     let output = Output::new(&engine).with(LocalBackend::new(&engine, stream_handle.mixer()));
     let audio = AudioController::install(engine, output);
@@ -197,9 +215,9 @@ fn init_audio(
 }
 
 fn prepare_audio_states(
-    music_queue: Player,
-    ambience_queue: Player,
-    sound_effect_queue: Player,
+    music_queue: Deck,
+    ambience_queue: Deck,
+    sound_effect_queue: Deck,
     data: Arc<Mutex<RuntimeData>>,
     tx_data: &Sender<RuntimeData>,
 ) -> (MusicState, SoundState) {

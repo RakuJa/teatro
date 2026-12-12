@@ -215,7 +215,7 @@ mod tests {
         let control = LoopControl::default();
         control.set_enabled(true);
 
-        let (player, mut output) = rodio::Player::new();
+        let (player, mut output) = crate::audio::deck::Deck::new();
         for path in [&first, &second] {
             enqueue(&player, path.to_str().expect("utf-8"), None, Some(&control)).expect("enqueue");
         }

@@ -10,12 +10,22 @@ const MIN_CUTOFF_HZ: f32 = 10.0;
 /// (poles land on the unit circle at exactly `fs / 2`)
 const MAX_CUTOFF_RATIO: f32 = 0.45;
 
+/// Knob changes glide to the new cutoff instead of jumping otherwise sound cracks
+const GLIDE: Duration = Duration::from_millis(15);
+/// Frames between coefficient updates while a cutoff glides
+const GLIDE_CONTROL_FRAMES: u32 = 8;
+const MAX_CHANGE_PER_UPDATE: f32 = 0.01; //~1%, big coefficient would ring
+const MIX_FADE_DURATION: Duration = Duration::from_millis(15);
+
+fn clamp_cutoff(cutoff_hz: f32, sample_rate: f32) -> f32 {
+    cutoff_hz.clamp(MIN_CUTOFF_HZ, sample_rate * MAX_CUTOFF_RATIO)
+}
+
 fn coefficients(
     kind: FilterKind,
     cutoff_hz: f32,
     sample_rate: f32,
 ) -> Result<Coefficients<f32>, biquad::Errors> {
-    let cutoff = cutoff_hz.clamp(MIN_CUTOFF_HZ, sample_rate * MAX_CUTOFF_RATIO);
     let filter_type = match kind {
         FilterKind::LowPass => Type::LowPass,
         FilterKind::HighPass => Type::HighPass,
@@ -24,7 +34,7 @@ fn coefficients(
     Coefficients::<f32>::from_params(
         filter_type,
         sample_rate.hz(),
-        cutoff.hz(),
+        clamp_cutoff(cutoff_hz, sample_rate).hz(),
         Q_BUTTERWORTH_F32,
     )
 }
@@ -32,89 +42,194 @@ fn coefficients(
 struct Stage {
     kind: FilterKind,
     per_channel: Vec<DirectForm1<f32>>,
+    cutoff: f32,
+    target: f32,
+    /// Wet amount: ramps to 1 while `enabled`, to 0 otherwise.
+    mix: f32,
+    enabled: bool,
+}
+
+impl Stage {
+    const fn new(kind: FilterKind) -> Self {
+        Self {
+            kind,
+            per_channel: Vec::new(),
+            cutoff: 0.,
+            target: 0.,
+            mix: 0.,
+            enabled: false,
+        }
+    }
+
+    const fn is_idle(&self) -> bool {
+        !self.enabled && self.mix <= 0.
+    }
+
+    fn reset_state(&mut self) {
+        self.per_channel.iter_mut().for_each(Biquad::reset_state);
+    }
+
+    /// Recomputes the coefficients for `self.cutoff`, keeping the filter memory.
+    /// A stage whose coefficients can't be computed is switched off.
+    fn retune(&mut self, rate: f32) {
+        match coefficients(self.kind, self.cutoff, rate) {
+            Ok(c) => self
+                .per_channel
+                .iter_mut()
+                .for_each(|f| f.update_coefficients(c)),
+            Err(e) => {
+                warn!(
+                    "Skipping {:?} filter at {} Hz ({rate} Hz audio): {e:?}",
+                    self.kind, self.cutoff
+                );
+                self.enabled = false;
+                self.mix = 0.;
+            }
+        }
+    }
+
+    fn aim(&mut self, wanted: Option<f32>, rate: f32, snap: bool) {
+        let Some(hz) = wanted else {
+            self.enabled = false;
+            if snap {
+                self.mix = 0.;
+            }
+            return;
+        };
+        self.target = clamp_cutoff(hz, rate);
+        if snap || self.is_idle() {
+            // Nothing audible to glide from: start at the target.
+            self.cutoff = self.target;
+            self.retune(rate);
+            self.reset_state();
+            if snap {
+                self.mix = 1.;
+            }
+        }
+        self.enabled = true;
+    }
+
+    fn glide(&mut self, rate: f32, alpha: f32) {
+        if !(self.is_idle() || self.cutoff.to_bits() == self.target.to_bits()) {
+            let distance = (self.target / self.cutoff).ln();
+            self.cutoff = if distance.abs() < 1e-3 {
+                self.target
+            } else {
+                self.cutoff
+                    * (distance * alpha)
+                        .clamp(-MAX_CHANGE_PER_UPDATE, MAX_CHANGE_PER_UPDATE)
+                        .exp()
+            };
+            self.retune(rate);
+        }
+    }
+
+    fn ramp_mix(&mut self, step: f32) {
+        if self.enabled {
+            self.mix = (self.mix + step).min(1.);
+        } else if self.mix > 0. {
+            self.mix = (self.mix - step).max(0.);
+            if self.mix <= 0. {
+                self.reset_state();
+            }
+        }
+    }
 }
 
 pub struct FilteredSource<S> {
     source: S,
     data: FilterData,
-    /// Active stages in processing order. Empty means passthrough.
+    /// in processing order. All idle/empty means passthrough.
     stages: Vec<Stage>,
     channels: usize,
     channel: usize,
     sample_rate: u32,
     seen_version: u64,
+    frames_until_next_glide_step: u32,
+    glide_alpha: f32,
+    mix_step: f32,
 }
 
 impl<S: Source<Item = f32>> FilteredSource<S> {
-    pub const fn new(source: S, data: FilterData) -> Self {
+    pub fn new(source: S, data: FilterData) -> Self {
         Self {
             source,
             data,
-            stages: Vec::new(),
+            stages: FilterChain::KINDS.into_iter().map(Stage::new).collect(),
             // 0 forces a build on the first sample
             channels: 0,
             channel: 0,
             sample_rate: 0,
             seen_version: 0,
+            frames_until_next_glide_step: 0,
+            glide_alpha: 1.,
+            mix_step: 1.,
         }
     }
 
-    /// Rebuilds the stages from the shared chain. When the format and the set
-    /// of active stages are unchanged only the coefficients are swapped, so
-    /// sweeping a knob doesn't reset the filter state.
-    fn sync(&mut self, format_changed: bool) {
+    /// Reads the shared chain and points every stage at it.
+    fn sync(&mut self, snap: bool) {
         self.seen_version = self.data.version();
         let chain: FilterChain = self.data.chain();
         let rate = self.sample_rate as f32;
-
-        let wanted: Vec<(FilterKind, Coefficients<f32>)> = chain
-            .stages()
-            .filter_map(|(kind, hz)| match coefficients(kind, hz, rate) {
-                Ok(c) => Some((kind, c)),
-                Err(e) => {
-                    warn!("Skipping {kind:?} filter at {hz} Hz ({rate} Hz audio): {e:?}");
-                    None
-                }
-            })
-            .collect();
-
-        let same_layout = !format_changed
-            && self.stages.len() == wanted.len()
-            && self
-                .stages
-                .iter()
-                .zip(&wanted)
-                .all(|(s, (k, _))| s.kind == *k && s.per_channel.len() == self.channels);
-
-        if same_layout {
-            for (stage, (_, c)) in self.stages.iter_mut().zip(wanted) {
-                stage
-                    .per_channel
-                    .iter_mut()
-                    .for_each(|f| f.update_coefficients(c));
-            }
-        } else {
-            self.stages = wanted
-                .into_iter()
-                .map(|(kind, c)| Stage {
-                    kind,
-                    per_channel: vec![DirectForm1::new(c); self.channels],
-                })
-                .collect();
+        for stage in &mut self.stages {
+            stage.aim(chain.cutoff(stage.kind), rate, snap);
         }
     }
 
-    fn reset_state(&mut self) {
+    fn rebuild(&mut self) {
+        let rate = f64::from(self.sample_rate);
+        self.glide_alpha =
+            (1. - (-f64::from(GLIDE_CONTROL_FRAMES) / (rate * GLIDE.as_secs_f64())).exp()) as f32;
+        self.mix_step = (1. / (rate * MIX_FADE_DURATION.as_secs_f64()).max(1.)) as f32;
+        self.frames_until_next_glide_step = 0;
         for stage in &mut self.stages {
-            stage.per_channel.iter_mut().for_each(Biquad::reset_state);
+            stage.per_channel = vec![
+                DirectForm1::new(Coefficients {
+                    a1: 0.,
+                    a2: 0.,
+                    b0: 1.,
+                    b1: 0.,
+                    b2: 0.,
+                });
+                self.channels
+            ];
+        }
+        self.sync(true);
+    }
+
+    fn reset_state(&mut self) {
+        self.stages.iter_mut().for_each(Stage::reset_state);
+    }
+
+    /// Per-frame | crossfades every frame, cutoff glides every block.
+    fn control(&mut self) {
+        if self.frames_until_next_glide_step == 0 {
+            self.frames_until_next_glide_step = GLIDE_CONTROL_FRAMES;
+            let rate = self.sample_rate as f32;
+            for stage in &mut self.stages {
+                stage.glide(rate, self.glide_alpha);
+            }
+        }
+        self.frames_until_next_glide_step -= 1;
+        for stage in &mut self.stages {
+            stage.ramp_mix(self.mix_step);
         }
     }
 
     fn process(&mut self, sample: f32) -> f32 {
         let mut out = sample;
         for stage in &mut self.stages {
+            if stage.is_idle() {
+                continue;
+            }
             if let Some(f) = stage.per_channel.get_mut(self.channel) {
-                out = f.run(out);
+                let wet = f.run(out);
+                out = if stage.mix >= 1. {
+                    wet
+                } else {
+                    stage.mix.mul_add(wet - out, out)
+                };
             }
         }
         if out.is_finite() {
@@ -140,11 +255,14 @@ impl<S: Source<Item = f32>> Iterator for FilteredSource<S> {
             self.channels = channels;
             self.sample_rate = rate;
             self.channel = 0;
-            self.sync(true);
+            self.rebuild();
         } else if self.data.version() != self.seen_version {
             self.sync(false);
         }
 
+        if self.channel == 0 {
+            self.control();
+        }
         let out = self.process(sample);
         self.channel += 1;
         if self.channel >= self.channels {
@@ -279,8 +397,85 @@ mod tests {
             }
         }
         data.set(FilterChain::default());
-        let dry: Vec<f32> = sine(1_000.0, 1_000).skip(20_100).take(100).collect();
-        let wet: Vec<f32> = src.by_ref().take(100).collect();
+        let fade = 1_000;
+        let dry: Vec<f32> = sine(1_000.0, 1_000).skip(20_100 + fade).take(100).collect();
+        let wet: Vec<f32> = src.by_ref().skip(fade).take(100).collect();
         assert_eq!(dry, wet);
+    }
+
+    fn max_jump(samples: &[f32]) -> f32 {
+        samples
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0., f32::max)
+    }
+
+    fn switch(hz: f32, before: FilterChain, after: FilterChain, after_ms: usize) -> Vec<f32> {
+        let data = FilterData::new();
+        data.set(before);
+        let mut src = FilteredSource::new(sine(hz, 1_000), data.clone());
+        let mut out: Vec<f32> = src.by_ref().take(9_600).skip(7_200).collect();
+        data.set(after);
+        out.extend(src.by_ref().take(48 * after_ms));
+        out
+    }
+
+    fn max_curvature(samples: &[f32]) -> f32 {
+        samples
+            .windows(3)
+            .map(|w| (2.0f32.mul_add(-w[1], w[2]) + w[0]).abs())
+            .fold(0., f32::max)
+    }
+
+    fn rms(samples: &[f32]) -> f32 {
+        (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn adding_a_stage_leaves_the_others_running() {
+        let lp = FilterChain {
+            low_pass: Some(500.0),
+            ..FilterChain::default()
+        };
+        let both = FilterChain {
+            high_pass: Some(20.0),
+            ..lp
+        };
+        // A 100 Hz sine at 0.5 moves at most ~0.0065 per sample.
+        let out = switch(100.0, lp, both, 50);
+        assert!(max_jump(&out) < 0.01, "jump {}", max_jump(&out));
+    }
+
+    #[test]
+    fn switching_a_stage_off_crossfades() {
+        let lp = FilterChain {
+            low_pass: Some(50.0),
+            ..FilterChain::default()
+        };
+        let out = switch(400.0, lp, FilterChain::default(), 50);
+        assert!(max_jump(&out) < 0.035, "jump {}", max_jump(&out));
+        assert!(rms_tail(&out) > 0.3, "did not open up");
+    }
+
+    #[test]
+    fn cutoff_glides_instead_of_jumping() {
+        let open = FilterChain {
+            low_pass: Some(20_000.0),
+            ..FilterChain::default()
+        };
+        let closed = FilterChain {
+            low_pass: Some(200.0),
+            ..FilterChain::default()
+        };
+        let out = switch(2_000.0, open, closed, 150);
+        let (before, after) = out.split_at(2_400);
+        assert!(rms(&after[..48]) > 0.25, "cutoff jumped");
+        assert!(
+            rms(&after[after.len() - 480..]) < 0.03,
+            "rms {}",
+            rms(&after[after.len() - 480..])
+        );
+        let (smooth, glide) = (max_curvature(before), max_curvature(&out[2_398..]));
+        assert!(glide < smooth * 1.2, "curvature {glide} vs {smooth}");
     }
 }

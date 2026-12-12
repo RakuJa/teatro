@@ -1,4 +1,5 @@
 use crate::FilterData;
+use crate::audio::deck::Deck;
 use crate::audio::looping_source::LoopControl;
 use crate::audio::playback_handler;
 use crate::states::audio_sinks::AudioSinks;
@@ -7,7 +8,6 @@ use crate::states::visualizer::RuntimeData;
 use flume::Sender;
 use ramidier::io::input_data::MidiInputData;
 use ramidier::io::output::ChannelOutput;
-use rodio::Player;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tracing::warn;
@@ -33,7 +33,7 @@ pub trait MidiHandler {
 
     /// Rebuilds the playlist state from the sink: which track is current and how far in it is.
     /// `looped`: time spent in completed loop passes of the current track.
-    fn current_playlist_state(old: PlaylistData, sink: &Player, looped: Duration) -> PlaylistData {
+    fn current_playlist_state(old: PlaylistData, sink: &Deck, looped: Duration) -> PlaylistData {
         let current_track_number = old
             .tracks
             .len()
@@ -66,7 +66,7 @@ pub trait MidiHandler {
     /// with a warning and are not part of the returned playlist.
     fn add_playlist(
         files: &[String],
-        sink: &Player,
+        sink: &Deck,
         filter: &Arc<Mutex<FilterData>>,
         looping: Option<&LoopControl>,
         volume: Option<f32>,

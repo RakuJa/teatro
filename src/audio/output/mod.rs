@@ -7,9 +7,9 @@ pub mod engine;
 pub mod selector;
 pub mod tap;
 
-pub const OUT_RATE: u32 = 48_000;
-pub const OUT_CHANNELS: u32 = 2;
-/// Samples pulled from the mix per lock (10 ms of stereo).
+pub const DEFAULT_RATE: u32 = 48_000;
+pub const OUT_CHANNELS: u16 = 2;
+/// Samples pulled from the mix per lock (10 ms of stereo at 48 kHz).
 const CHUNK: usize = 960;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

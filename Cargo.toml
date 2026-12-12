@@ -39,6 +39,8 @@ unwrap_used = { level = "warn", priority = 1 }
 # audio player
 rodio = "0.23"
 biquad = "0.6.0"
+# same version songbird already pulls in
+rubato = "0.16"
 # Discord
 serenity = "0.12.5"
 songbird = "0.6.1"

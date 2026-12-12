@@ -93,15 +93,28 @@ impl FilterChain {
         self
     }
 
+    /// Every stage, in processing order.
+    pub const KINDS: [FilterKind; 3] = [
+        FilterKind::HighPass,
+        FilterKind::LowPass,
+        FilterKind::SoftLowPass,
+    ];
+
+    /// Cutoff of the `kind` stage
+    pub const fn cutoff(&self, kind: FilterKind) -> Option<f32> {
+        match kind {
+            FilterKind::HighPass => self.high_pass,
+            FilterKind::LowPass => self.low_pass,
+            FilterKind::SoftLowPass => self.soft_low_pass,
+        }
+    }
+
     /// Active stages in processing order.
+    #[cfg(test)]
     pub fn stages(&self) -> impl Iterator<Item = (FilterKind, f32)> {
-        [
-            (FilterKind::HighPass, self.high_pass),
-            (FilterKind::LowPass, self.low_pass),
-            (FilterKind::SoftLowPass, self.soft_low_pass),
-        ]
-        .into_iter()
-        .filter_map(|(kind, hz)| hz.map(|hz| (kind, hz)))
+        Self::KINDS
+            .into_iter()
+            .filter_map(|kind| self.cutoff(kind).map(|hz| (kind, hz)))
     }
 }
 

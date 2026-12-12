@@ -1,4 +1,5 @@
 use crate::MusicState;
+use crate::audio::deck::Deck;
 use crate::audio::playback_handler;
 use crate::backend::hw_handler::MidiHandler;
 use crate::os_explorer::explorer::{list_albums, nth_album_files};
@@ -18,7 +19,6 @@ use ramidier::enums::led_light::color::LedColor;
 use ramidier::enums::led_light::mode::LedMode;
 use ramidier::io::input_data::MidiInputData;
 use ramidier::io::output::ChannelOutput;
-use rodio::Player;
 use std::sync::{Arc, Mutex};
 use tracing::{debug, info, warn};
 
@@ -174,9 +174,11 @@ impl PadHandler {
                     Ok(audio_sinks) => {
                         if let Ok(d) = state.data.lock() {
                             if d.button_states.contains(ToggleStates::STOP_ALL) {
-                                playback_handler::pause_track(&audio_sinks.music_queue);
-                                playback_handler::pause_track(&audio_sinks.ambience_queue);
-                                playback_handler::pause_track(&audio_sinks.sound_effect_queue);
+                                playback_handler::pause_tracks(&[
+                                    &audio_sinks.music_queue,
+                                    &audio_sinks.ambience_queue,
+                                    &audio_sinks.sound_effect_queue,
+                                ]);
                             } else {
                                 if !d.button_states.contains(ToggleStates::CLIP_STOP) {
                                     playback_handler::resume_track(&audio_sinks.music_queue);
@@ -235,7 +237,11 @@ impl PadHandler {
                 old,
                 folder,
                 data.button_states.contains(ToggleStates::SEND),
-                data.get_music_volume(),
+                if data.button_states.contains(ToggleStates::MUTE) {
+                    Some(0.)
+                } else {
+                    data.get_music_volume()
+                },
             )
         };
 
@@ -300,11 +306,12 @@ impl PadHandler {
 
         let value = data.knob_values.entry(index).or_insert(0.0);
         *value = snap_to_tick(delta.mul_add(KNOB_INCREMENT, *value));
+        let value = *value;
 
         match index {
-            1 => adjust_queue_volume(state, |s| &s.music_queue, delta),
-            5 => adjust_queue_volume(state, |s| &s.ambience_queue, delta),
-            7 => adjust_queue_volume(state, |s| &s.sound_effect_queue, delta),
+            1 => set_queue_volume(state, |s| &s.music_queue, value),
+            5 => set_queue_volume(state, |s| &s.ambience_queue, value),
+            7 => set_queue_volume(state, |s| &s.sound_effect_queue, value),
             2..=4 => Self::apply_music_filter(state, &data),
             6 => apply_filter(
                 &state.ambience_filter,
@@ -374,8 +381,6 @@ impl PadHandler {
                     match state.audio_sinks.lock() {
                         Ok(audio_sinks) => {
                             if data.button_states.contains(ToggleStates::MUTE) {
-                                data.knob_values
-                                    .insert(1u8, audio_sinks.music_queue.volume());
                                 playback_handler::change_volume(&audio_sinks.music_queue, 0.);
                             } else {
                                 playback_handler::change_volume(
@@ -424,8 +429,10 @@ impl PadHandler {
                     match state.audio_sinks.lock() {
                         Ok(audio_sinks) => {
                             if data.button_states.is_toggled(ToggleStates::SOLO) {
-                                playback_handler::stop_track(&audio_sinks.sound_effect_queue);
-                                playback_handler::stop_track(&audio_sinks.ambience_queue);
+                                playback_handler::stop_tracks(&[
+                                    &audio_sinks.sound_effect_queue,
+                                    &audio_sinks.ambience_queue,
+                                ]);
                             } else {
                                 playback_handler::resume_track(&audio_sinks.sound_effect_queue);
                                 playback_handler::resume_track(&audio_sinks.ambience_queue);
@@ -471,13 +478,13 @@ impl PadHandler {
     }
 }
 
-fn adjust_queue_volume(
+fn set_queue_volume(
     state: &MusicState,
-    queue_selector: impl FnOnce(&AudioSinks) -> &Player,
-    delta: f32,
+    queue_selector: impl FnOnce(&AudioSinks) -> &Deck,
+    knob: f32,
 ) {
     if let Ok(audio_sinks) = state.audio_sinks.lock() {
-        playback_handler::increase_volume(queue_selector(&audio_sinks), delta * KNOB_INCREMENT);
+        playback_handler::change_volume(queue_selector(&audio_sinks), knob);
     } else {
         warn!("Failed to get audio sink lock, could not change volume");
     }

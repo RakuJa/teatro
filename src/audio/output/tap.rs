@@ -1,14 +1,15 @@
+use crate::audio::output::engine::{Engine, Master};
 use crate::audio::output::selector::Selector;
-use crate::audio::output::{CHUNK, OUT_CHANNELS, OUT_RATE, OutputKind};
-use rodio::mixer::MixerSource;
+use crate::audio::output::{CHUNK, OutputKind};
 use rodio::{ChannelCount, SampleRate, Source};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub struct Tap {
-    pub(crate) master: Arc<Mutex<MixerSource>>,
+    pub(crate) master: Arc<Mutex<Master>>,
     pub(crate) selector: Selector,
     pub(crate) kind: OutputKind,
+    pub(crate) sample_rate: SampleRate,
     pub(crate) buf: Vec<f32>,
     pub(crate) pos: usize,
 }
@@ -47,10 +48,10 @@ impl Source for Tap {
         None
     }
     fn channels(&self) -> ChannelCount {
-        ChannelCount::new(OUT_CHANNELS as u16).expect("OUT CHANNELS should be different from 0")
+        Engine::channels()
     }
     fn sample_rate(&self) -> SampleRate {
-        SampleRate::new(OUT_RATE).expect("OUT RATE should be different from 0")
+        self.sample_rate
     }
     fn total_duration(&self) -> Option<Duration> {
         None

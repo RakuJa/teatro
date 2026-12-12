@@ -7649,6 +7649,7 @@ dependencies = [
  "ramidier",
  "rfd",
  "rodio",
+ "rubato",
  "serde",
  "serde_json",
  "serenity",

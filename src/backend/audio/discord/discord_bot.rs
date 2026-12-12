@@ -1,5 +1,5 @@
 use crate::audio::output::engine::Engine;
-use crate::audio::output::{OUT_CHANNELS, OUT_RATE, OutputKind};
+use crate::audio::output::{OUT_CHANNELS, OutputKind};
 use crate::backend::audio::discord::DiscordError;
 use crate::backend::audio::discord::event_handler::EventHandler;
 use crate::backend::audio::discord::pcm_source::PcmSource;
@@ -27,7 +27,6 @@ pub struct DiscordBot {
 }
 
 impl DiscordBot {
-    /// Logs in and waits until the gateway is ready. Does not join a channel yet.
     /// Logs in and waits until the gateway is ready. Does not join a channel yet.
     pub async fn connect(
         token: &str,
@@ -109,11 +108,10 @@ impl DiscordBot {
         }
         self.track = None; // drop any dead handle before rejoining
         let call = self.manager.join(self.guild, self.channel).await?;
-
         let adapter = RawAdapter::new(
             PcmSource::new(self.engine.tap(OutputKind::Discord)),
-            OUT_RATE,
-            OUT_CHANNELS,
+            self.engine.sample_rate().get(),
+            u32::from(OUT_CHANNELS),
         );
         self.track = Some(call.lock().await.play_input(Input::from(adapter)));
 

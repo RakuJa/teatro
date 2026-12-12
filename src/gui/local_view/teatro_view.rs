@@ -214,7 +214,13 @@ impl AkaiVisualizer {
             let (response, mut ticks) = knob::knob(ui, id, center, radius, values[i], color, scale);
             let filter = knob_filter(spec.index);
             let current = filter.map_or_else(
-                || knob::format_percent(values[i]),
+                || {
+                    format!(
+                        "{} ({})",
+                        knob::format_percent(values[i]),
+                        knob::format_volume_db(values[i])
+                    )
+                },
                 |_| {
                     format!(
                         "{} ({})",
